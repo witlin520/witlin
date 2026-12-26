@@ -403,7 +403,7 @@ html.dark #login input{border:1px solid #3a3a3c;background:#2c2c2e;color:#f2f2f7
 
 <script>
 // 前端版本常量(方案B): 打包版自带版本号; 后台对比后端 /api/frontend/version, 有新版本则提示刷新加载同源最新页.
-window.__APP_VER_INIT__ = '2026-12-26_2';
+window.__APP_VER_INIT__ = '2026-12-26_3';
 // API 基站: 局域网优先(快速直达), 公网域名兜底; 自动探测+缓存上次可用, 保证又快又稳
 const IS_WEB=(/^https?:$/.test(location.protocol)&&!/^(localhost|127\.|0\.0\.0\.0)/.test(location.hostname));
 const API_CANDIDATES=IS_WEB?[location.origin]:['http://192.168.1.9:8090','https://soul0516.duckdns.org:46893'];
@@ -1853,6 +1853,9 @@ async function doSearch(){
 // 启动
 function initApp(){
   sessions=loadSessions();
+  // 消息序号从历史最大 id 之后继续: 避免新消息 id 与恢复的历史 id 碰撞, 防止流式答案写到旧气泡(错位/一直思考中)
+  let mx=0; for(const s of sessions){ for(const m of s.messages){ if(m.id && m.id>mx) mx=m.id; } }
+  if(mx>=msgSeq) msgSeq=mx;
   loadLoc();                       // 仅读缓存, 不显示; 定位改为按需触发
   if(sessions.length && sessions[0].messages.length){ curId=sessions[0].id; showSession(curId); }
   else { showWel(); }
