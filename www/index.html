@@ -403,16 +403,17 @@ html.dark #login input{border:1px solid #3a3a3c;background:#2c2c2e;color:#f2f2f7
 
 <script>
 // 前端版本常量(方案B): 打包版自带版本号; 后台对比后端 /api/frontend/version, 有新版本则提示刷新加载同源最新页.
-window.__APP_VER_INIT__ = '2026-11-13_6';
+window.__APP_VER_INIT__ = '2026-12-26_2';
 // API 基站: 局域网优先(快速直达), 公网域名兜底; 自动探测+缓存上次可用, 保证又快又稳
 const IS_WEB=(/^https?:$/.test(location.protocol)&&!/^(localhost|127\.|0\.0\.0\.0)/.test(location.hostname));
 const API_CANDIDATES=IS_WEB?[location.origin]:['http://192.168.1.9:8090','https://soul0516.duckdns.org:46893'];
-let API=(function(){ try{ const c=localStorage.getItem('_apiBase'); if(c&&API_CANDIDATES.indexOf(c)>=0) return c; }catch(e){} return API_CANDIDATES[API_CANDIDATES.length-1]; })();
+let API=API_CANDIDATES[0];   // 初始默认内网(局域网直达最快最稳); 探测失败再切公网
 async function _probeApi(c,tm){ try{ const ac=new AbortController(); const to=setTimeout(()=>ac.abort(),tm); const r=await fetch(c+'/api/health',{signal:ac.signal,keepalive:true}); clearTimeout(to); return r.ok?c:null; }catch(e){ return null; } }
-async function pickApiBase(){ // 缓存基站优先(上次可用最稳), 再按候选顺序(局域网先)探测
-  const order=[]; try{ const c=localStorage.getItem('_apiBase'); if(c&&API_CANDIDATES.indexOf(c)>=0) order.push(c); }catch(e){}
-  for(const c of API_CANDIDATES){ if(order.indexOf(c)<0) order.push(c); }
-  for(const c of order){ const ok=await _probeApi(c,2500); if(ok){ API=c; try{ localStorage.setItem('_apiBase',c); }catch(e){} return c; } }
+async function pickApiBase(){ // 内网优先(公司/局域网直达最稳), 公网域名兜底; 缓存的旧基站仅作后备, 不再霸占首位
+  const order=[];
+  for(const c of API_CANDIDATES){ if(order.indexOf(c)<0) order.push(c); }   // 候选顺序: 内网在前
+  try{ const c=localStorage.getItem('_apiBase'); if(c && order.indexOf(c)<0) order.push(c); }catch(e){}
+  for(const c of order){ const ok=await _probeApi(c,2000); if(ok){ API=c; try{ localStorage.setItem('_apiBase',c); }catch(e){} return c; } }
   return API;
 }
 window._apiReady=0;
@@ -441,6 +442,13 @@ document.addEventListener('click',function(ev){
 });
 let lastImageUrl=null;   // 最近一次生成/修改的图，作为后续上下文
 let sending=false;
+// --- 网络切换自愈: 切网(公司WiFi<->5G/家里WiFi)后自动重探可用基站并放弃挂起的旧请求, 防止"思考中"永久卡死 ---
+function netSelfHeal(){
+  try{ pickApiBase().then(function(b){ if(b){ API=b; try{ localStorage.setItem('_apiBase',b); }catch(e){} } }).catch(function(){}); }catch(e){}
+  if(window.__curAC){ try{ window.__curAC.abort(); }catch(e){} }
+}
+window.addEventListener('online', netSelfHeal);
+window.addEventListener('offline', netSelfHeal);
 let curTab='chat';
 let sessionToken=null;try{sessionToken=localStorage.getItem('oc_session')}catch(e){}
 
@@ -1319,7 +1327,7 @@ window.addEventListener('keydown',e=>{if(e.key==='Enter'&&$('login').style.displ
 // ---------- 对话 ----------
 async function send(){
   const txt=$('input').value.trim();
-  if(sending)return;
+  if(sending){ try{ toast('仍在思考中，请稍候…'); }catch(e){} return; }
   if(!txt&&pendingImages.length===0&&!refImg)return;
   showChat();
   const imgs=pendingImages.slice();
@@ -1374,6 +1382,7 @@ async function doSend(lm, body){
   const tEl=msgEl(lm.m.id)||lm.el;
   if(tEl && tEl.querySelector) tEl.querySelector('.bubble').innerHTML='<span class="spinner"></span> 思考中…';
   const ac=new AbortController();const to=setTimeout(()=>ac.abort(),300000); // 生成多图/agentic/联网搜索耗时长, 对齐后端 5 分钟, 避免"想久一点就失败"
+  window.__curAC=ac;   // 挂到全局, 网络切换时可即时 abort, 防止"思考中"卡死
   // 纯文字对话→流式实时逐字输出; 图片/生图/视频/编辑→保持非流式(后台任务模式)
   const _intent=(body&&body._intent&&body._intent.intent)||'';
   const _genIntent=/image|video|edit|erase/.test(_intent);
@@ -1382,7 +1391,7 @@ async function doSend(lm, body){
   if(_noImg && !_genIntent && !_genWord){
     try{ await streamSend(lm, body, ac); }
     finally{ clearTimeout(to); }
-    sending=false;if($('send'))$('send').disabled=false;scrollBottom();
+    window.__curAC=null; sending=false;if($('send'))$('send').disabled=false;scrollBottom();
     return;
   }
   try{
@@ -1406,7 +1415,7 @@ async function doSend(lm, body){
     if(ss && ss.messages.filter(m=>!m.loading&&m.text).length>24) compressContext(ss,true);
   }catch(e){ failMsgRetry(lm, ac.signal.aborted?'响应太慢（可能联网搜索中），请稍后重试':((e&&e.message)||String(e)), body); }
   finally{clearTimeout(to)}
-  sending=false;if($('send'))$('send').disabled=false;scrollBottom();
+  window.__curAC=null; sending=false;if($('send'))$('send').disabled=false;scrollBottom();
 }
 // 流式发送: SSE 逐字渲染(纯文字对话); 生图/视频走原非流式(后台任务)
 async function streamSend(lm, body, ac){
@@ -1435,8 +1444,10 @@ async function streamSend(lm, body, ac){
   };
   return new Promise((resolve)=>{
     let settled=false;
+    let lastFrame=Date.now(), frameWatch=null;   // 帧间看门狗: 长时间无任何数据帧视作连接挂死
     const done=(errMsg)=>{
       if(settled) return; settled=true;
+      if(frameWatch){ clearInterval(frameWatch); frameWatch=null; }
       // 强制把最终内容写进自己的气泡(即使流式过程中元素被替换)
       lm.m.text=acc; lm.m.display=acc; lm.m.loading=false;
       if(streamMedia && streamMedia.length) lm.m.media=streamMedia;   // 流式可能带 media(如行程规划图片)
@@ -1458,6 +1469,7 @@ async function streamSend(lm, body, ac){
       let buf='', consumed=0;
       const feed=(full)=>{
         try{
+          lastFrame=Date.now();   // 收到任何数据即认为链路活着, 重置看门狗
           const seg=full.slice(consumed); consumed=full.length; buf+=seg;
           let idx, stop=false;
           while((idx=buf.indexOf('\n'))>=0){
@@ -1501,6 +1513,8 @@ async function streamSend(lm, body, ac){
       xhr.ontimeout=()=>{ done('响应太慢（可能联网搜索中），请稍后重试'); };
       xhr.onabort=()=>{ done((ac&&ac.signal&&ac.signal.aborted)?'响应太慢（可能联网搜索中），请稍后重试':'请求被取消'); };
       xhr.send(JSON.stringify({...body, stream:true}));
+      // 120s 无任何数据帧 -> 强制中断, 由 onabort->done 复位 loading 并允许重试(正常长任务后端会持续发 stage/token 帧, 不会触发)
+      frameWatch=setInterval(function(){ if(Date.now()-lastFrame>120000){ try{ xhr.abort(); }catch(e){} } },5000);
     }catch(e){ done('请求失败：'+((e&&e.message)||String(e))); }
   });
 }
